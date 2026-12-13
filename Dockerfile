@@ -1,12 +1,14 @@
 # Stage 1: Build Rust WASM Frontend
-FROM rust:1.80-slim AS frontend-builder
-RUN rustup target add wasm32-unknown-unknown && cargo install trunk --locked
+FROM rust:1-slim AS frontend-builder
+RUN apt-get update && apt-get install -y curl tar && rm -rf /var/lib/apt/lists/* \
+    && rustup target add wasm32-unknown-unknown \
+    && curl -L https://github.com/trunk-rs/trunk/releases/download/v0.21.1/trunk-x86_64-unknown-linux-gnu.tar.gz | tar -xz -C /usr/local/bin
 WORKDIR /app/frontend
 COPY frontend/ .
 RUN trunk build --release
 
 # Stage 2: Build Rust Axum Backend
-FROM rust:1.80-slim AS backend-builder
+FROM rust:1-slim AS backend-builder
 WORKDIR /app/backend
 COPY backend/ .
 RUN cargo build --release
