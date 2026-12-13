@@ -1119,7 +1119,7 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
     });
 
     while let Some(Ok(WsMsg::Text(txt))) = receiver.next().await {
-        if txt.contains(""typing"") {
+        if txt.contains("\"typing\"") {
             let _ = tx_clone.send(txt);
         }
     }
