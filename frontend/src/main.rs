@@ -2,60 +2,78 @@ mod components;
 mod state;
 
 use futures::StreamExt;
-use gloo_net::{http::Request, websocket::{futures::WebSocket, Message as WsMessage}};
+use gloo_net::{
+    http::Request,
+    websocket::{futures::WebSocket, Message as WsMessage},
+};
 use leptos::*;
 use components::{
     auth_screen::AuthScreen,
     channel_sidebar::ChannelSidebar,
     chat_area::ChatArea,
     member_list::MemberList,
+    modals::{ChannelModal, ProfileModal, ServerModal},
     server_rail::ServerRail,
 };
-use state::{default_members, BootstrapPayload, Channel, ChannelKind, MessageDto, ReactionDto, Server, UserDto};
+use state::{
+    BootstrapPayload, ChannelDto, DmMessageDto, FriendDto, MessageDto, ReactionDto, ServerDto,
+    ServerMemberDto, UserDto, ViewMode,
+};
 
 #[component]
 fn App() -> impl IntoView {
-    let (token, set_token) = create_signal(None::<String>);
+    let saved_tok = web_sys::window()
+        .and_then(|w| w.local_storage().ok().flatten())
+        .and_then(|s| s.get_item("rustcord_token").ok().flatten());
+
+    let (token, set_token) = create_signal(saved_tok.clone());
     let (user, set_user) = create_signal(None::<UserDto>);
-    let (servers, set_servers) = create_signal(Vec::<Server>::new());
-    let (active_server, set_active_server) = create_signal("rust".to_string());
-    let (active_channel, set_active_channel) = create_signal("general".to_string());
+    let (servers, set_servers) = create_signal(Vec::<ServerDto>::new());
+    let (channels, set_channels) = create_signal(Vec::<ChannelDto>::new());
+    let (server_members, set_server_members) = create_signal(Vec::<ServerMemberDto>::new());
     let (messages, set_messages) = create_signal(Vec::<MessageDto>::new());
     let (reactions, set_reactions) = create_signal(Vec::<ReactionDto>::new());
-    let (members, _) = create_signal(default_members());
+    let (friends, set_friends) = create_signal(Vec::<FriendDto>::new());
+    let (dm_messages, set_dm_messages) = create_signal(Vec::<DmMessageDto>::new());
+
+    let (view_mode, set_view_mode) = create_signal(ViewMode::HomeFriends);
+    let (active_channel, set_active_channel) = create_signal(String::new());
     let (voice_channel, set_voice_channel) = create_signal(None::<String>);
     let (muted, set_muted) = create_signal(false);
     let (deafened, set_deafened) = create_signal(false);
     let (show_members, set_show_members) = create_signal(true);
+    let (show_server_modal, set_show_server_modal) = create_signal(false);
+    let (show_channel_modal, set_show_channel_modal) = create_signal(false);
+    let (show_profile_modal, set_show_profile_modal) = create_signal(false);
 
     let load_data = Callback::new(move |_: ()| {
+        let Some(tok) = token.get() else { return; };
         spawn_local(async move {
-            if let Ok(resp) = Request::get("/api/bootstrap").send().await {
-                if let Ok(data) = resp.json::<BootstrapPayload>().await {
-                    let built = data.servers.into_iter().map(|s| {
-                        let chs = data.channels.iter()
-                            .filter(|c| c.server_id == s.id)
-                            .map(|c| Channel {
-                                id: c.id.clone(),
-                                name: c.name.clone(),
-                                topic: c.topic.clone(),
-                                kind: if c.kind == "voice" { ChannelKind::Voice } else { ChannelKind::Text },
-                            })
-                            .collect();
-                        Server { id: s.id, name: s.name, abbr: s.abbr, channels: chs }
-                    }).collect();
-                    set_servers.set(built);
-                    set_messages.set(data.messages);
-                    set_reactions.set(data.reactions);
+            if let Ok(resp) = Request::get("/api/bootstrap")
+                .header("Authorization", &format!("Bearer {}", tok))
+                .send()
+                .await
+            {
+                if resp.ok() {
+                    if let Ok(data) = resp.json::<BootstrapPayload>().await {
+                        set_user.set(Some(data.user));
+                        set_servers.set(data.servers);
+                        set_channels.set(data.channels);
+                        set_server_members.set(data.server_members);
+                        set_messages.set(data.messages);
+                        set_reactions.set(data.reactions);
+                        set_friends.set(data.friends);
+                        set_dm_messages.set(data.dm_messages);
+                    }
+                } else {
+                    set_token.set(None);
+                    set_user.set(None);
                 }
             }
         });
     });
 
-    let on_auth_success = Callback::new(move |(tok, usr): (String, UserDto)| {
-        set_token.set(Some(tok));
-        set_user.set(Some(usr));
-        load_data.call(());
+    let start_ws = Callback::new(move |_: ()| {
         spawn_local(async move {
             let ws_url = web_sys::window()
                 .map(|w| w.location())
@@ -73,6 +91,21 @@ fn App() -> impl IntoView {
         });
     });
 
+    if saved_tok.is_some() {
+        load_data.call(());
+        start_ws.call(());
+    }
+
+    let on_auth_success = Callback::new(move |(tok, usr): (String, UserDto)| {
+        if let Some(ls) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
+            let _ = ls.set_item("rustcord_token", &tok);
+        }
+        set_token.set(Some(tok));
+        set_user.set(Some(usr));
+        load_data.call(());
+        start_ws.call(());
+    });
+
     let on_logout = Callback::new(move |_: ()| {
         if let Some(tok) = token.get() {
             spawn_local(async move {
@@ -81,6 +114,9 @@ fn App() -> impl IntoView {
                     .send()
                     .await;
             });
+        }
+        if let Some(ls) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
+            let _ = ls.remove_item("rustcord_token");
         }
         set_token.set(None);
         set_user.set(None);
@@ -93,15 +129,22 @@ fn App() -> impl IntoView {
                 <div class="discord-app">
                     <ServerRail
                         servers=servers
-                        active_server=active_server
-                        set_active_server=set_active_server
+                        channels=channels
+                        view_mode=view_mode
+                        set_view_mode=set_view_mode
                         set_active_channel=set_active_channel
+                        set_show_server_modal=set_show_server_modal
                     />
                     <ChannelSidebar
+                        token=token
                         user=user
                         on_logout=on_logout
+                        on_refresh=load_data
                         servers=servers
-                        active_server=active_server
+                        channels=channels
+                        friends=friends
+                        view_mode=view_mode
+                        set_view_mode=set_view_mode
                         active_channel=active_channel
                         set_active_channel=set_active_channel
                         voice_channel=voice_channel
@@ -110,23 +153,39 @@ fn App() -> impl IntoView {
                         set_muted=set_muted
                         deafened=deafened
                         set_deafened=set_deafened
+                        set_show_profile_modal=set_show_profile_modal
+                        set_show_channel_modal=set_show_channel_modal
                     />
                     <ChatArea
                         token=token
-                        servers=servers
-                        active_server=active_server
+                        user=user
+                        view_mode=view_mode
+                        set_view_mode=set_view_mode
+                        channels=channels
                         active_channel=active_channel
                         messages=messages
                         reactions=reactions
+                        friends=friends
+                        dm_messages=dm_messages
                         on_refresh=load_data
                         show_members=show_members
                         set_show_members=set_show_members
+                        set_show_server_modal=set_show_server_modal
                     />
                     {move || if show_members.get() {
-                        Some(view! { <MemberList members=members /> })
+                        Some(view! { <MemberList view_mode=view_mode members=server_members /> })
                     } else {
                         None
                     }}
+                    {move || if show_server_modal.get() {
+                        Some(view! { <ServerModal token=token set_show=set_show_server_modal set_view_mode=set_view_mode on_refresh=load_data /> })
+                    } else { None }}
+                    {move || if show_channel_modal.get() {
+                        Some(view! { <ChannelModal token=token view_mode=view_mode set_show=set_show_channel_modal on_refresh=load_data /> })
+                    } else { None }}
+                    {move || if show_profile_modal.get() {
+                        Some(view! { <ProfileModal token=token user=user set_user=set_user set_show=set_show_profile_modal on_refresh=load_data /> })
+                    } else { None }}
                 </div>
             }.into_view(),
         }}

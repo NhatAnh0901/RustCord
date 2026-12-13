@@ -3,9 +3,7 @@ use leptos::*;
 use crate::state::{AuthReq, AuthResp, UserDto};
 
 #[component]
-pub fn AuthScreen(
-    on_success: Callback<(String, UserDto)>,
-) -> impl IntoView {
+pub fn AuthScreen(on_success: Callback<(String, UserDto)>) -> impl IntoView {
     let (is_register, set_is_register) = create_signal(false);
     let (username, set_username) = create_signal(String::new());
     let (password, set_password) = create_signal(String::new());
@@ -30,7 +28,7 @@ pub fn AuthScreen(
                     let txt = resp.text().await.unwrap_or_else(|_| "Xác thực thất bại".into());
                     set_error.set(Some(txt));
                 }
-                Err(_) => set_error.set(Some("Không kết nối được tới Backend Axum".into())),
+                Err(_) => set_error.set(Some("Không kết nối được tới máy chủ".into())),
             }
         });
     };
@@ -40,7 +38,7 @@ pub fn AuthScreen(
             <form class="auth-card" on:submit=submit>
                 <div class="auth-header">
                     <h1>{move || if is_register.get() { "Tạo tài khoản RustCord" } else { "Chào mừng trở lại!" }}</h1>
-                    <p>{move || if is_register.get() { "Lưu an toàn bằng Argon2 + SQLite" } else { "Rất vui được gặp lại bạn!" }}</p>
+                    <p>{move || if is_register.get() { "Bắt đầu kết bạn, tạo máy chủ & chat realtime" } else { "Đăng nhập vào RustCord Liquid Glass" }}</p>
                 </div>
                 {move || error.get().map(|err| view! { <div class="auth-error">{err}</div> })}
                 <div class="auth-field">

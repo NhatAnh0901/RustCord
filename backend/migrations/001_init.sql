@@ -2,7 +2,12 @@ CREATE TABLE IF NOT EXISTS users (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     username TEXT NOT NULL UNIQUE,
     password_hash TEXT NOT NULL,
+    display_name TEXT NOT NULL DEFAULT '',
+    bio TEXT NOT NULL DEFAULT '',
+    custom_status TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'online',
     color TEXT NOT NULL DEFAULT '#5865f2',
+    avatar_url TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
 );
 
@@ -13,10 +18,43 @@ CREATE TABLE IF NOT EXISTS sessions (
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS friendships (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    friend_id INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+    UNIQUE(user_id, friend_id),
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+    FOREIGN KEY (friend_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS dm_messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    sender_id INTEGER NOT NULL,
+    receiver_id INTEGER NOT NULL,
+    content TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+    FOREIGN KEY (sender_id) REFERENCES users(id) ON DELETE CASCADE,
+    FOREIGN KEY (receiver_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
 CREATE TABLE IF NOT EXISTS servers (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
-    abbr TEXT NOT NULL
+    abbr TEXT NOT NULL,
+    owner_id INTEGER NOT NULL,
+    invite_code TEXT NOT NULL UNIQUE,
+    created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+);
+
+CREATE TABLE IF NOT EXISTS server_members (
+    server_id TEXT NOT NULL,
+    user_id INTEGER NOT NULL,
+    role TEXT NOT NULL DEFAULT 'member',
+    PRIMARY KEY (server_id, user_id),
+    FOREIGN KEY (server_id) REFERENCES servers(id) ON DELETE CASCADE,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 );
 
 CREATE TABLE IF NOT EXISTS channels (
@@ -25,18 +63,19 @@ CREATE TABLE IF NOT EXISTS channels (
     name TEXT NOT NULL,
     topic TEXT NOT NULL DEFAULT '',
     kind TEXT NOT NULL DEFAULT 'text',
-    FOREIGN KEY (server_id) REFERENCES servers(id)
+    FOREIGN KEY (server_id) REFERENCES servers(id) ON DELETE CASCADE
 );
 
 CREATE TABLE IF NOT EXISTS messages (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     channel_id TEXT NOT NULL,
+    user_id INTEGER NOT NULL,
     author TEXT NOT NULL,
     color TEXT NOT NULL,
-    is_bot INTEGER NOT NULL DEFAULT 0,
     content TEXT NOT NULL,
     reply_to_id INTEGER,
     pinned INTEGER NOT NULL DEFAULT 0,
+    edited INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
 );
 
@@ -48,23 +87,3 @@ CREATE TABLE IF NOT EXISTS reactions (
     UNIQUE(message_id, emoji),
     FOREIGN KEY (message_id) REFERENCES messages(id) ON DELETE CASCADE
 );
-
-INSERT OR IGNORE INTO servers (id, name, abbr) VALUES
-    ('rust', 'Rustacean Vietnam', '🦀'),
-    ('gaming', 'Night Owl Gaming', '🎮');
-
-INSERT OR IGNORE INTO channels (id, server_id, name, topic, kind) VALUES
-    ('general', 'rust', 'general', 'Thảo luận Rust, Leptos WASM, Axum & SQLite', 'text'),
-    ('wasm-perf', 'rust', 'wasm-perf', 'So sánh Rust Fullstack vs Electron RAM', 'text'),
-    ('vc-lounge', 'rust', 'Phòng Chờ', '', 'voice'),
-    ('lobby', 'gaming', 'lobby', 'Tìm team leo rank tối nay', 'text'),
-    ('vc-squad', 'gaming', 'Squad 5', '', 'voice');
-
-INSERT OR IGNORE INTO messages (id, channel_id, author, color, is_bot, content, pinned) VALUES
-    (1, 'general', 'Ferris', '#f97316', 0, 'Chào mừng tới RustCord Fullstack! Hệ thống đã có Đăng ký / Đăng nhập với Argon2 + SQLite Sessions.', 1),
-    (2, 'general', 'DiscordGuard', '#5865f2', 1, 'Tài khoản demo có sẵn: Ferris / 123456 hoặc bạn có thể tự đăng ký tài khoản mới.', 0);
-
-INSERT OR IGNORE INTO reactions (message_id, emoji, count) VALUES
-    (1, '🦀', 8),
-    (1, '⚡', 5),
-    (2, '👍', 3);
