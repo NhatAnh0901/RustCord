@@ -8,6 +8,14 @@ CREATE TABLE IF NOT EXISTS users (
     status TEXT NOT NULL DEFAULT 'online',
     color TEXT NOT NULL DEFAULT '#5865f2',
     avatar_url TEXT NOT NULL DEFAULT '',
+    banner_color TEXT NOT NULL DEFAULT 'linear-gradient(135deg, #5865f2, #ec4899)',
+    banner_url TEXT NOT NULL DEFAULT '',
+    avatar_frame TEXT NOT NULL DEFAULT 'none',
+    name_effect TEXT NOT NULL DEFAULT 'none',
+    profile_effect TEXT NOT NULL DEFAULT 'none',
+    profile_theme TEXT NOT NULL DEFAULT 'liquid-dark',
+    badges TEXT NOT NULL DEFAULT 'rustacean',
+    pronouns TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
 );
 

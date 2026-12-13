@@ -10,6 +10,14 @@ pub struct UserDto {
     pub status: String,
     pub color: String,
     pub avatar_url: String,
+    pub banner_color: String,
+    pub banner_url: String,
+    pub avatar_frame: String,
+    pub name_effect: String,
+    pub profile_effect: String,
+    pub profile_theme: String,
+    pub badges: String,
+    pub pronouns: String,
 }
 
 #[derive(Clone, PartialEq, Deserialize)]
@@ -53,6 +61,14 @@ pub struct ServerMemberDto {
     pub status: String,
     pub color: String,
     pub avatar_url: String,
+    pub banner_color: String,
+    pub banner_url: String,
+    pub avatar_frame: String,
+    pub name_effect: String,
+    pub profile_effect: String,
+    pub profile_theme: String,
+    pub badges: String,
+    pub pronouns: String,
     pub role: String,
 }
 
@@ -91,6 +107,14 @@ pub struct FriendDto {
     pub user_status: String,
     pub color: String,
     pub avatar_url: String,
+    pub banner_color: String,
+    pub banner_url: String,
+    pub avatar_frame: String,
+    pub name_effect: String,
+    pub profile_effect: String,
+    pub profile_theme: String,
+    pub badges: String,
+    pub pronouns: String,
     pub incoming: i64,
 }
 
@@ -122,4 +146,85 @@ pub enum ViewMode {
     HomeFriends,
     Dm(i64),
     Server(String),
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct TypingEvent {
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub channel_id: String,
+    pub dm_user_id: Option<i64>,
+    pub user_id: i64,
+    pub username: String,
+}
+
+impl From<UserDto> for ServerMemberDto {
+    fn from(u: UserDto) -> Self {
+        Self {
+            server_id: String::new(),
+            user_id: u.id,
+            username: u.username,
+            display_name: u.display_name,
+            bio: u.bio,
+            custom_status: u.custom_status,
+            status: u.status,
+            color: u.color,
+            avatar_url: u.avatar_url,
+            banner_color: u.banner_color,
+            banner_url: u.banner_url,
+            avatar_frame: u.avatar_frame,
+            name_effect: u.name_effect,
+            profile_effect: u.profile_effect,
+            profile_theme: u.profile_theme,
+            badges: u.badges,
+            pronouns: u.pronouns,
+            role: "member".to_string(),
+        }
+    }
+}
+
+impl From<FriendDto> for UserDto {
+    fn from(f: FriendDto) -> Self {
+        Self {
+            id: f.other_id,
+            username: f.username,
+            display_name: f.display_name,
+            bio: f.bio,
+            custom_status: f.custom_status,
+            status: f.user_status,
+            color: f.color,
+            avatar_url: f.avatar_url,
+            banner_color: f.banner_color,
+            banner_url: f.banner_url,
+            avatar_frame: f.avatar_frame,
+            name_effect: f.name_effect,
+            profile_effect: f.profile_effect,
+            profile_theme: f.profile_theme,
+            badges: f.badges,
+            pronouns: f.pronouns,
+        }
+    }
+}
+
+impl From<ServerMemberDto> for UserDto {
+    fn from(m: ServerMemberDto) -> Self {
+        Self {
+            id: m.user_id,
+            username: m.username,
+            display_name: m.display_name,
+            bio: m.bio,
+            custom_status: m.custom_status,
+            status: m.status,
+            color: m.color,
+            avatar_url: m.avatar_url,
+            banner_color: m.banner_color,
+            banner_url: m.banner_url,
+            avatar_frame: m.avatar_frame,
+            name_effect: m.name_effect,
+            profile_effect: m.profile_effect,
+            profile_theme: m.profile_theme,
+            badges: m.badges,
+            pronouns: m.pronouns,
+        }
+    }
 }

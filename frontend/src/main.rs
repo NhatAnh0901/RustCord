@@ -1,7 +1,7 @@
 mod components;
 mod state;
 
-use futures::StreamExt;
+use futures::{channel::mpsc, SinkExt, StreamExt};
 use gloo_net::{
     http::Request,
     websocket::{futures::WebSocket, Message as WsMessage},
@@ -13,11 +13,12 @@ use components::{
     chat_area::ChatArea,
     member_list::MemberList,
     modals::{ChannelModal, ProfileModal, ServerModal},
+    profile_card::ProfileCardModal,
     server_rail::ServerRail,
 };
 use state::{
     BootstrapPayload, ChannelDto, DmMessageDto, FriendDto, MessageDto, ReactionDto, ServerDto,
-    ServerMemberDto, UserDto, ViewMode,
+    ServerMemberDto, TypingEvent, UserDto, ViewMode,
 };
 
 #[component]
@@ -45,6 +46,9 @@ fn App() -> impl IntoView {
     let (show_server_modal, set_show_server_modal) = create_signal(false);
     let (show_channel_modal, set_show_channel_modal) = create_signal(false);
     let (show_profile_modal, set_show_profile_modal) = create_signal(false);
+    let (inspect_profile, set_inspect_profile) = create_signal(None::<UserDto>);
+    let (typing_text, set_typing_text) = create_signal(String::new());
+    let (ws_tx, set_ws_tx) = create_signal(None::<mpsc::UnboundedSender<String>>);
 
     let load_data = Callback::new(move |_: ()| {
         let Some(tok) = token.get() else { return; };
@@ -74,6 +78,8 @@ fn App() -> impl IntoView {
     });
 
     let start_ws = Callback::new(move |_: ()| {
+        let (tx, mut rx) = mpsc::unbounded::<String>();
+        set_ws_tx.set(Some(tx));
         spawn_local(async move {
             let ws_url = web_sys::window()
                 .map(|w| w.location())
@@ -83,12 +89,48 @@ fn App() -> impl IntoView {
                 })
                 .unwrap_or_else(|| "ws://127.0.0.1:8080/ws".to_string());
             if let Ok(ws) = WebSocket::open(&ws_url) {
-                let (_, mut read) = ws.split();
-                while let Some(Ok(WsMessage::Text(_))) = read.next().await {
-                    load_data.call(());
+                let (mut write, mut read) = ws.split();
+                spawn_local(async move {
+                    while let Some(msg) = rx.next().await {
+                        let _ = write.send(WsMessage::Text(msg)).await;
+                    }
+                });
+                while let Some(Ok(WsMessage::Text(txt))) = read.next().await {
+                    if txt == "refresh" {
+                        set_typing_text.set(String::new());
+                        load_data.call(());
+                    } else if let Ok(ev) = serde_json::from_str::<TypingEvent>(&txt) {
+                        let me_id = user.get_untracked().map(|u| u.id).unwrap_or(-1);
+                        if ev.user_id != me_id {
+                            let is_here = match view_mode.get_untracked() {
+                                ViewMode::Server(_) => !ev.channel_id.is_empty() && ev.channel_id == active_channel.get_untracked(),
+                                ViewMode::Dm(fid) => ev.dm_user_id == Some(me_id) && ev.user_id == fid,
+                                ViewMode::HomeFriends => false,
+                            };
+                            if is_here {
+                                set_typing_text.set(format!(" {} đang nhập...", ev.username));
+                            }
+                        }
+                    }
                 }
             }
         });
+    });
+
+    let send_typing = Callback::new(move |(ch_id, dm_uid): (String, Option<i64>)| {
+        let Some(u) = user.get_untracked() else { return; };
+        let Some(tx) = ws_tx.get_untracked() else { return; };
+        let dname = if u.display_name.is_empty() { u.username } else { u.display_name };
+        let ev = TypingEvent {
+            kind: "typing".into(),
+            channel_id: ch_id,
+            dm_user_id: dm_uid,
+            user_id: u.id,
+            username: dname,
+        };
+        if let Ok(s) = serde_json::to_string(&ev) {
+            let _ = tx.unbounded_send(s);
+        }
     });
 
     if saved_tok.is_some() {
@@ -155,6 +197,7 @@ fn App() -> impl IntoView {
                         set_deafened=set_deafened
                         set_show_profile_modal=set_show_profile_modal
                         set_show_channel_modal=set_show_channel_modal
+                        set_inspect_profile=set_inspect_profile
                     />
                     <ChatArea
                         token=token
@@ -167,13 +210,17 @@ fn App() -> impl IntoView {
                         reactions=reactions
                         friends=friends
                         dm_messages=dm_messages
+                        server_members=server_members
                         on_refresh=load_data
                         show_members=show_members
                         set_show_members=set_show_members
                         set_show_server_modal=set_show_server_modal
+                        set_inspect_profile=set_inspect_profile
+                        typing_text=typing_text
+                        send_typing=send_typing
                     />
                     {move || if show_members.get() {
-                        Some(view! { <MemberList view_mode=view_mode members=server_members /> })
+                        Some(view! { <MemberList view_mode=view_mode members=server_members set_inspect_profile=set_inspect_profile /> })
                     } else {
                         None
                     }}
@@ -186,6 +233,15 @@ fn App() -> impl IntoView {
                     {move || if show_profile_modal.get() {
                         Some(view! { <ProfileModal token=token user=user set_user=set_user set_show=set_show_profile_modal on_refresh=load_data /> })
                     } else { None }}
+                    <ProfileCardModal
+                        token=token
+                        current_user=user
+                        target=inspect_profile
+                        set_target=set_inspect_profile
+                        set_view_mode=set_view_mode
+                        set_show_profile_editor=set_show_profile_modal
+                        on_refresh=load_data
+                    />
                 </div>
             }.into_view(),
         }}
