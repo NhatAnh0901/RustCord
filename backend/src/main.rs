@@ -14,8 +14,11 @@ use axum::{
 };
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
-use sqlx::{sqlite::SqlitePoolOptions, FromRow, SqlitePool};
-use std::sync::Arc;
+use sqlx::{
+    postgres::{PgConnectOptions, PgPoolOptions},
+    FromRow, PgPool,
+};
+use std::{str::FromStr, sync::Arc};
 use tokio::sync::broadcast;
 use tower_http::{
     cors::CorsLayer,
@@ -25,7 +28,7 @@ use uuid::Uuid;
 
 #[derive(Clone)]
 struct AppState {
-    db: SqlitePool,
+    db: PgPool,
     tx: broadcast::Sender<String>,
 }
 
@@ -262,14 +265,14 @@ fn extract_token(headers: &HeaderMap) -> Option<String> {
         .map(|s| s.trim().to_string())
 }
 
-async fn get_auth_user(db: &SqlitePool, headers: &HeaderMap) -> Result<UserDto, StatusCode> {
+async fn get_auth_user(db: &PgPool, headers: &HeaderMap) -> Result<UserDto, StatusCode> {
     let token = extract_token(headers).ok_or(StatusCode::UNAUTHORIZED)?;
     sqlx::query_as::<_, UserDto>(
         "SELECT u.id, u.username, u.display_name, u.bio, u.custom_status, u.status, u.color, u.avatar_url,
                 u.banner_color, u.banner_url, u.avatar_frame, u.name_effect, u.profile_effect, u.profile_theme, u.badges, u.pronouns
          FROM sessions s
          JOIN users u ON u.id = s.user_id
-         WHERE s.token = ?",
+         WHERE s.token = $1",
     )
     .bind(token)
     .fetch_optional(db)
@@ -280,28 +283,33 @@ async fn get_auth_user(db: &SqlitePool, headers: &HeaderMap) -> Result<UserDto, 
 
 #[tokio::main]
 async fn main() {
-    let db_url = std::env::var("DATABASE_URL").unwrap_or_else(|_| "sqlite:rustcord.db?mode=rwc".to_string());
-    let pool = SqlitePoolOptions::new()
+    let db_url = std::env::var("DATABASE_URL")
+        .expect("Thiếu biến môi trường DATABASE_URL (chuỗi kết nối PostgreSQL từ Supabase)");
+
+    let connect_opts = PgConnectOptions::from_str(&db_url)
+        .expect("DATABASE_URL không hợp lệ")
+        .statement_cache_capacity(0);
+
+    let pool = PgPoolOptions::new()
         .max_connections(10)
-        .connect(&db_url)
+        .connect_with(connect_opts)
         .await
-        .expect("Failed to connect to SQLite");
+        .expect("Không thể kết nối tới Supabase PostgreSQL");
 
     sqlx::raw_sql(include_str!("../migrations/001_init.sql"))
         .execute(&pool)
         .await
-        .expect("Failed to run SQLite migrations");
+        .expect("Không thể chạy migration PostgreSQL");
 
-    // Safe additive migrations for existing DBs
     let alter_stmts = [
-        "ALTER TABLE users ADD COLUMN banner_color TEXT NOT NULL DEFAULT 'linear-gradient(135deg, #5865f2, #ec4899)'",
-        "ALTER TABLE users ADD COLUMN banner_url TEXT NOT NULL DEFAULT ''",
-        "ALTER TABLE users ADD COLUMN avatar_frame TEXT NOT NULL DEFAULT 'none'",
-        "ALTER TABLE users ADD COLUMN name_effect TEXT NOT NULL DEFAULT 'none'",
-        "ALTER TABLE users ADD COLUMN profile_effect TEXT NOT NULL DEFAULT 'none'",
-        "ALTER TABLE users ADD COLUMN profile_theme TEXT NOT NULL DEFAULT 'liquid-dark'",
-        "ALTER TABLE users ADD COLUMN badges TEXT NOT NULL DEFAULT 'rustacean'",
-        "ALTER TABLE users ADD COLUMN pronouns TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE users ADD COLUMN IF NOT EXISTS banner_color TEXT NOT NULL DEFAULT 'linear-gradient(135deg, #5865f2, #ec4899)'",
+        "ALTER TABLE users ADD COLUMN IF NOT EXISTS banner_url TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_frame TEXT NOT NULL DEFAULT 'none'",
+        "ALTER TABLE users ADD COLUMN IF NOT EXISTS name_effect TEXT NOT NULL DEFAULT 'none'",
+        "ALTER TABLE users ADD COLUMN IF NOT EXISTS profile_effect TEXT NOT NULL DEFAULT 'none'",
+        "ALTER TABLE users ADD COLUMN IF NOT EXISTS profile_theme TEXT NOT NULL DEFAULT 'liquid-dark'",
+        "ALTER TABLE users ADD COLUMN IF NOT EXISTS badges TEXT NOT NULL DEFAULT 'rustacean'",
+        "ALTER TABLE users ADD COLUMN IF NOT EXISTS pronouns TEXT NOT NULL DEFAULT ''",
     ];
     for stmt in alter_stmts {
         let _ = sqlx::query(stmt).execute(&pool).await;
@@ -342,7 +350,7 @@ async fn main() {
 
     let port = std::env::var("PORT").unwrap_or_else(|_| "3000".to_string());
     let addr = format!("0.0.0.0:{}", port);
-    println!("RustCord Fullstack đang chạy tại http://{}", addr);
+    println!("RustCord Fullstack (Supabase PostgreSQL) đang chạy tại http://{}", addr);
     let listener = tokio::net::TcpListener::bind(&addr).await.unwrap();
     axum::serve(listener, app).await.unwrap();
 }
@@ -365,23 +373,19 @@ async fn register(
     let colors = ["#5865f2", "#eb459e", "#3ba55d", "#faa61a", "#ed4245", "#00b0f4"];
     let color = colors[username.len() % colors.len()];
 
-    let res = sqlx::query(
-        "INSERT INTO users (username, password_hash, display_name, color) VALUES (?, ?, ?, ?)",
+    let user_id: i64 = sqlx::query_scalar(
+        "INSERT INTO users (username, password_hash, display_name, color) VALUES ($1, $2, $3, $4) RETURNING id",
     )
     .bind(&username)
     .bind(&hash)
     .bind(&username)
     .bind(color)
-    .execute(&state.db)
-    .await;
-
-    let user_id = match res {
-        Ok(r) => r.last_insert_rowid(),
-        Err(_) => return Err((StatusCode::CONFLICT, "Tên đăng nhập đã tồn tại".into())),
-    };
+    .fetch_one(&state.db)
+    .await
+    .map_err(|_| (StatusCode::CONFLICT, "Tên đăng nhập đã tồn tại".into()))?;
 
     let token = Uuid::new_v4().to_string();
-    sqlx::query("INSERT INTO sessions (token, user_id) VALUES (?, ?)")
+    sqlx::query("INSERT INTO sessions (token, user_id) VALUES ($1, $2)")
         .bind(&token)
         .bind(user_id)
         .execute(&state.db)
@@ -391,7 +395,7 @@ async fn register(
     let user = sqlx::query_as::<_, UserDto>(
         "SELECT id, username, display_name, bio, custom_status, status, color, avatar_url,
                 banner_color, banner_url, avatar_frame, name_effect, profile_effect, profile_theme, badges, pronouns
-         FROM users WHERE id = ?",
+         FROM users WHERE id = $1",
     )
     .bind(user_id)
     .fetch_one(&state.db)
@@ -410,7 +414,7 @@ async fn login(
     let row = sqlx::query_as::<_, UserAuthRow>(
         "SELECT id, username, password_hash, display_name, bio, custom_status, status, color, avatar_url,
                 banner_color, banner_url, avatar_frame, name_effect, profile_effect, profile_theme, badges, pronouns
-         FROM users WHERE username = ?",
+         FROM users WHERE username = $1",
     )
     .bind(&username)
     .fetch_optional(&state.db)
@@ -425,14 +429,14 @@ async fn login(
         .map_err(|_| (StatusCode::UNAUTHORIZED, "Sai tên đăng nhập hoặc mật khẩu".into()))?;
 
     let token = Uuid::new_v4().to_string();
-    sqlx::query("INSERT INTO sessions (token, user_id) VALUES (?, ?)")
+    sqlx::query("INSERT INTO sessions (token, user_id) VALUES ($1, $2)")
         .bind(&token)
         .bind(row.id)
         .execute(&state.db)
         .await
         .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Session error".into()))?;
 
-    let _ = sqlx::query("UPDATE users SET status = 'online' WHERE id = ?")
+    let _ = sqlx::query("UPDATE users SET status = 'online' WHERE id = $1")
         .bind(row.id)
         .execute(&state.db)
         .await;
@@ -462,7 +466,7 @@ async fn login(
 
 async fn logout(State(state): State<Arc<AppState>>, headers: HeaderMap) -> StatusCode {
     if let Some(token) = extract_token(&headers) {
-        let _ = sqlx::query("DELETE FROM sessions WHERE token = ?")
+        let _ = sqlx::query("DELETE FROM sessions WHERE token = $1")
             .bind(token)
             .execute(&state.db)
             .await;
@@ -487,7 +491,7 @@ async fn get_user_by_id(
     let user = sqlx::query_as::<_, UserDto>(
         "SELECT id, username, display_name, bio, custom_status, status, color, avatar_url,
                 banner_color, banner_url, avatar_frame, name_effect, profile_effect, profile_theme, badges, pronouns
-         FROM users WHERE id = ?",
+         FROM users WHERE id = $1",
     )
     .bind(id)
     .fetch_optional(&state.db)
@@ -510,10 +514,10 @@ async fn update_profile(
     };
 
     sqlx::query(
-        "UPDATE users SET display_name = ?, bio = ?, custom_status = ?, status = ?, color = ?, avatar_url = ?,
-                          banner_color = ?, banner_url = ?, avatar_frame = ?, name_effect = ?, profile_effect = ?,
-                          profile_theme = ?, badges = ?, pronouns = ?
-         WHERE id = ?",
+        "UPDATE users SET display_name = $1, bio = $2, custom_status = $3, status = $4, color = $5, avatar_url = $6,
+                          banner_color = $7, banner_url = $8, avatar_frame = $9, name_effect = $10, profile_effect = $11,
+                          profile_theme = $12, badges = $13, pronouns = $14
+         WHERE id = $15",
     )
     .bind(&display_name)
     .bind(req.bio.trim())
@@ -549,7 +553,7 @@ async fn bootstrap(
         "SELECT s.id, s.name, s.abbr, s.owner_id, s.invite_code
          FROM servers s
          JOIN server_members sm ON sm.server_id = s.id
-         WHERE sm.user_id = ?
+         WHERE sm.user_id = $1
          ORDER BY s.created_at ASC",
     )
     .bind(user.id)
@@ -561,7 +565,7 @@ async fn bootstrap(
         "SELECT c.id, c.server_id, c.name, c.topic, c.kind
          FROM channels c
          JOIN server_members sm ON sm.server_id = c.server_id
-         WHERE sm.user_id = ?
+         WHERE sm.user_id = $1
          ORDER BY c.kind ASC, c.name ASC",
     )
     .bind(user.id)
@@ -575,7 +579,7 @@ async fn bootstrap(
                 sm.role
          FROM server_members sm
          JOIN users u ON u.id = sm.user_id
-         WHERE sm.server_id IN (SELECT server_id FROM server_members WHERE user_id = ?)",
+         WHERE sm.server_id IN (SELECT server_id FROM server_members WHERE user_id = $1)",
     )
     .bind(user.id)
     .fetch_all(&state.db)
@@ -587,7 +591,7 @@ async fn bootstrap(
          FROM messages m
          JOIN channels c ON c.id = m.channel_id
          JOIN server_members sm ON sm.server_id = c.server_id
-         WHERE sm.user_id = ?
+         WHERE sm.user_id = $1
          ORDER BY m.id ASC",
     )
     .bind(user.id)
@@ -607,15 +611,12 @@ async fn bootstrap(
                 u.id AS other_id, u.username, u.display_name, u.bio, u.custom_status,
                 u.status AS user_status, u.color, u.avatar_url,
                 u.banner_color, u.banner_url, u.avatar_frame, u.name_effect, u.profile_effect, u.profile_theme, u.badges, u.pronouns,
-                CASE WHEN f.friend_id = ? THEN 1 ELSE 0 END AS incoming
+                CASE WHEN f.friend_id = $1 THEN 1::BIGINT ELSE 0::BIGINT END AS incoming
          FROM friendships f
-         JOIN users u ON u.id = CASE WHEN f.user_id = ? THEN f.friend_id ELSE f.user_id END
-         WHERE f.user_id = ? OR f.friend_id = ?
+         JOIN users u ON u.id = CASE WHEN f.user_id = $1 THEN f.friend_id ELSE f.user_id END
+         WHERE f.user_id = $1 OR f.friend_id = $1
          ORDER BY f.id DESC",
     )
-    .bind(user.id)
-    .bind(user.id)
-    .bind(user.id)
     .bind(user.id)
     .fetch_all(&state.db)
     .await
@@ -627,10 +628,9 @@ async fn bootstrap(
                 u.color AS sender_color, d.content, d.created_at
          FROM dm_messages d
          JOIN users u ON u.id = d.sender_id
-         WHERE d.sender_id = ? OR d.receiver_id = ?
+         WHERE d.sender_id = $1 OR d.receiver_id = $1
          ORDER BY d.id ASC",
     )
-    .bind(user.id)
     .bind(user.id)
     .fetch_all(&state.db)
     .await
@@ -667,7 +667,7 @@ async fn create_server(
     };
     let invite_code = Uuid::new_v4().to_string()[..6].to_uppercase();
 
-    sqlx::query("INSERT INTO servers (id, name, abbr, owner_id, invite_code) VALUES (?, ?, ?, ?, ?)")
+    sqlx::query("INSERT INTO servers (id, name, abbr, owner_id, invite_code) VALUES ($1, $2, $3, $4, $5)")
         .bind(&id)
         .bind(name)
         .bind(&abbr)
@@ -677,7 +677,7 @@ async fn create_server(
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
-    sqlx::query("INSERT INTO server_members (server_id, user_id, role) VALUES (?, ?, 'owner')")
+    sqlx::query("INSERT INTO server_members (server_id, user_id, role) VALUES ($1, $2, 'owner')")
         .bind(&id)
         .bind(user.id)
         .execute(&state.db)
@@ -685,7 +685,7 @@ async fn create_server(
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
     let ch_id = format!("ch-{}", &Uuid::new_v4().to_string()[..8]);
-    sqlx::query("INSERT INTO channels (id, server_id, name, topic, kind) VALUES (?, ?, 'general', 'Kênh thảo luận chung', 'text')")
+    sqlx::query("INSERT INTO channels (id, server_id, name, topic, kind) VALUES ($1, $2, 'general', 'Kênh thảo luận chung', 'text')")
         .bind(&ch_id)
         .bind(&id)
         .execute(&state.db)
@@ -693,7 +693,7 @@ async fn create_server(
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
     let vc_id = format!("vc-{}", &Uuid::new_v4().to_string()[..8]);
-    sqlx::query("INSERT INTO channels (id, server_id, name, topic, kind) VALUES (?, ?, 'Phòng Chờ', 'Kênh thoại', 'voice')")
+    sqlx::query("INSERT INTO channels (id, server_id, name, topic, kind) VALUES ($1, $2, 'Phòng Chờ', 'Kênh thoại', 'voice')")
         .bind(&vc_id)
         .bind(&id)
         .execute(&state.db)
@@ -721,7 +721,7 @@ async fn join_server(
     let code = req.invite_code.trim().to_uppercase();
 
     let server = sqlx::query_as::<_, ServerRow>(
-        "SELECT id, name, abbr, owner_id, invite_code FROM servers WHERE invite_code = ?",
+        "SELECT id, name, abbr, owner_id, invite_code FROM servers WHERE invite_code = $1",
     )
     .bind(&code)
     .fetch_optional(&state.db)
@@ -729,7 +729,7 @@ async fn join_server(
     .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "DB error".into()))?
     .ok_or((StatusCode::NOT_FOUND, "Mã mời không tồn tại".into()))?;
 
-    let _ = sqlx::query("INSERT OR IGNORE INTO server_members (server_id, user_id, role) VALUES (?, ?, 'member')")
+    let _ = sqlx::query("INSERT INTO server_members (server_id, user_id, role) VALUES ($1, $2, 'member') ON CONFLICT DO NOTHING")
         .bind(&server.id)
         .bind(user.id)
         .execute(&state.db)
@@ -747,7 +747,7 @@ async fn delete_server(
     let Ok(user) = get_auth_user(&state.db, &headers).await else {
         return StatusCode::UNAUTHORIZED;
     };
-    let res = sqlx::query("DELETE FROM servers WHERE id = ? AND owner_id = ?")
+    let res = sqlx::query("DELETE FROM servers WHERE id = $1 AND owner_id = $2")
         .bind(&id)
         .bind(user.id)
         .execute(&state.db)
@@ -771,7 +771,7 @@ async fn leave_server(
     let Ok(user) = get_auth_user(&state.db, &headers).await else {
         return StatusCode::UNAUTHORIZED;
     };
-    let _ = sqlx::query("DELETE FROM server_members WHERE server_id = ? AND user_id = ? AND role != 'owner'")
+    let _ = sqlx::query("DELETE FROM server_members WHERE server_id = $1 AND user_id = $2 AND role != 'owner'")
         .bind(&id)
         .bind(user.id)
         .execute(&state.db)
@@ -788,7 +788,7 @@ async fn create_channel(
 ) -> Result<Json<ChannelRow>, StatusCode> {
     let user = get_auth_user(&state.db, &headers).await?;
     let is_member: Option<(i64,)> = sqlx::query_as(
-        "SELECT user_id FROM server_members WHERE server_id = ? AND user_id = ?",
+        "SELECT user_id FROM server_members WHERE server_id = $1 AND user_id = $2",
     )
     .bind(&server_id)
     .bind(user.id)
@@ -807,7 +807,7 @@ async fn create_channel(
     let kind = if req.kind == "voice" { "voice" } else { "text" };
     let id = format!("ch-{}", &Uuid::new_v4().to_string()[..8]);
 
-    sqlx::query("INSERT INTO channels (id, server_id, name, topic, kind) VALUES (?, ?, ?, ?, ?)")
+    sqlx::query("INSERT INTO channels (id, server_id, name, topic, kind) VALUES ($1, $2, $3, $4, $5)")
         .bind(&id)
         .bind(&server_id)
         .bind(&name)
@@ -836,7 +836,7 @@ async fn delete_channel(
         return StatusCode::UNAUTHORIZED;
     };
     let res = sqlx::query(
-        "DELETE FROM channels WHERE id = ? AND server_id IN (SELECT id FROM servers WHERE owner_id = ?)",
+        "DELETE FROM channels WHERE id = $1 AND server_id IN (SELECT id FROM servers WHERE owner_id = $2)",
     )
     .bind(&id)
     .bind(user.id)
@@ -871,7 +871,7 @@ async fn send_message(
     };
 
     let res = sqlx::query(
-        "INSERT INTO messages (channel_id, user_id, author, color, content, reply_to_id) VALUES (?, ?, ?, ?, ?, ?)",
+        "INSERT INTO messages (channel_id, user_id, author, color, content, reply_to_id) VALUES ($1, $2, $3, $4, $5, $6)",
     )
     .bind(&req.channel_id)
     .bind(user.id)
@@ -900,7 +900,7 @@ async fn edit_message(
     let Ok(user) = get_auth_user(&state.db, &headers).await else {
         return StatusCode::UNAUTHORIZED;
     };
-    let res = sqlx::query("UPDATE messages SET content = ?, edited = 1 WHERE id = ? AND user_id = ?")
+    let res = sqlx::query("UPDATE messages SET content = $1, edited = 1 WHERE id = $2 AND user_id = $3")
         .bind(req.content.trim())
         .bind(id)
         .bind(user.id)
@@ -924,7 +924,7 @@ async fn delete_message(
     let Ok(user) = get_auth_user(&state.db, &headers).await else {
         return StatusCode::UNAUTHORIZED;
     };
-    let res = sqlx::query("DELETE FROM messages WHERE id = ? AND user_id = ?")
+    let res = sqlx::query("DELETE FROM messages WHERE id = $1 AND user_id = $2")
         .bind(id)
         .bind(user.id)
         .execute(&state.db)
@@ -947,7 +947,7 @@ async fn toggle_pin(
     let Ok(_) = get_auth_user(&state.db, &headers).await else {
         return StatusCode::UNAUTHORIZED;
     };
-    let _ = sqlx::query("UPDATE messages SET pinned = CASE WHEN pinned = 1 THEN 0 ELSE 1 END WHERE id = ?")
+    let _ = sqlx::query("UPDATE messages SET pinned = CASE WHEN pinned = 1 THEN 0 ELSE 1 END WHERE id = $1")
         .bind(id)
         .execute(&state.db)
         .await;
@@ -966,7 +966,7 @@ async fn toggle_reaction(
     }
 
     let existing: Option<(i64,)> =
-        sqlx::query_as("SELECT count FROM reactions WHERE message_id = ? AND emoji = ?")
+        sqlx::query_as("SELECT count FROM reactions WHERE message_id = $1 AND emoji = $2")
             .bind(message_id)
             .bind(&req.emoji)
             .fetch_optional(&state.db)
@@ -974,14 +974,14 @@ async fn toggle_reaction(
             .unwrap_or(None);
 
     if let Some((count,)) = existing {
-        let _ = sqlx::query("UPDATE reactions SET count = ? WHERE message_id = ? AND emoji = ?")
+        let _ = sqlx::query("UPDATE reactions SET count = $1 WHERE message_id = $2 AND emoji = $3")
             .bind(count + 1)
             .bind(message_id)
             .bind(&req.emoji)
             .execute(&state.db)
             .await;
     } else {
-        let _ = sqlx::query("INSERT INTO reactions (message_id, emoji, count) VALUES (?, ?, 1)")
+        let _ = sqlx::query("INSERT INTO reactions (message_id, emoji, count) VALUES ($1, $2, 1)")
             .bind(message_id)
             .bind(&req.emoji)
             .execute(&state.db)
@@ -1005,7 +1005,7 @@ async fn send_friend_request(
         return Err((StatusCode::BAD_REQUEST, "Không thể tự kết bạn với chính mình".into()));
     }
 
-    let target: Option<(i64,)> = sqlx::query_as("SELECT id FROM users WHERE username = ?")
+    let target: Option<(i64,)> = sqlx::query_as("SELECT id FROM users WHERE username = $1")
         .bind(target_name)
         .fetch_optional(&state.db)
         .await
@@ -1016,12 +1016,10 @@ async fn send_friend_request(
     };
 
     let exists: Option<(i64,)> = sqlx::query_as(
-        "SELECT id FROM friendships WHERE (user_id = ? AND friend_id = ?) OR (user_id = ? AND friend_id = ?)",
+        "SELECT id FROM friendships WHERE (user_id = $1 AND friend_id = $2) OR (user_id = $2 AND friend_id = $1)",
     )
     .bind(user.id)
     .bind(target_id)
-    .bind(target_id)
-    .bind(user.id)
     .fetch_optional(&state.db)
     .await
     .unwrap_or(None);
@@ -1030,7 +1028,7 @@ async fn send_friend_request(
         return Err((StatusCode::CONFLICT, "Đã có lời mời hoặc đã là bạn bè".into()));
     }
 
-    sqlx::query("INSERT INTO friendships (user_id, friend_id, status) VALUES (?, ?, 'pending')")
+    sqlx::query("INSERT INTO friendships (user_id, friend_id, status) VALUES ($1, $2, 'pending')")
         .bind(user.id)
         .bind(target_id)
         .execute(&state.db)
@@ -1049,7 +1047,7 @@ async fn accept_friend_request(
     let Ok(user) = get_auth_user(&state.db, &headers).await else {
         return StatusCode::UNAUTHORIZED;
     };
-    let _ = sqlx::query("UPDATE friendships SET status = 'accepted' WHERE id = ? AND friend_id = ?")
+    let _ = sqlx::query("UPDATE friendships SET status = 'accepted' WHERE id = $1 AND friend_id = $2")
         .bind(id)
         .bind(user.id)
         .execute(&state.db)
@@ -1066,9 +1064,8 @@ async fn remove_friend(
     let Ok(user) = get_auth_user(&state.db, &headers).await else {
         return StatusCode::UNAUTHORIZED;
     };
-    let _ = sqlx::query("DELETE FROM friendships WHERE id = ? AND (user_id = ? OR friend_id = ?)")
+    let _ = sqlx::query("DELETE FROM friendships WHERE id = $1 AND (user_id = $2 OR friend_id = $2)")
         .bind(id)
-        .bind(user.id)
         .bind(user.id)
         .execute(&state.db)
         .await;
@@ -1090,7 +1087,7 @@ async fn send_dm(
         return StatusCode::BAD_REQUEST;
     }
 
-    let _ = sqlx::query("INSERT INTO dm_messages (sender_id, receiver_id, content) VALUES (?, ?, ?)")
+    let _ = sqlx::query("INSERT INTO dm_messages (sender_id, receiver_id, content) VALUES ($1, $2, $3)")
         .bind(user.id)
         .bind(friend_id)
         .bind(content)

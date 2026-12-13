@@ -1,11 +1,13 @@
-# RustCord Fullstack v0.3 — Discord Web 100% Rust (Liquid Glass)
+# RustCord Fullstack v0.4 — Discord Web 100% Rust (Liquid Glass + Supabase)
 
-Ứng dụng chat giống Discord viết hoàn toàn bằng **Rust** (Leptos WASM + Axum WebSocket + SQLite), giao diện **Liquid Glass**, không sử dụng Electron hay Node.js.
+Ứng dụng chat giống Discord viết hoàn toàn bằng **Rust** (`Leptos WASM` + `Axum WebSocket` + `PostgreSQL / Supabase`), giao diện **Liquid Glass**, không sử dụng Electron hay Node.js.
 
-## Tính năng đầy đủ
-- **Không còn máy chủ mặc định:** Bắt đầu sạch hoàn toàn như Discord thật.
-- **Đăng ký / Đăng nhập / Đăng xuất:** Mật khẩu băm Argon2, lưu phiên trong `localStorage` & SQLite `sessions`.
-- **Kết bạn & Tin nhắn riêng (Friends & DM):** Gửi lời mời kết bạn theo username, chấp nhận/hủy, nhắn tin 1-1 realtime.
-- **Tạo & Tham gia Máy chủ:** Tạo server mới, tạo kênh chat/thoại (`#` / `🔊`), chia sẻ **mã mời (`RC-XXXXXX`)** để bạn bè tham gia, hoặc xóa máy chủ.
-- **Set Profile:** Đổi tên hiển thị, trạng thái (Online/Idle/DND), custom status, màu đại diện, link avatar và bio.
-- **Chat đầy đủ:** Gửi, trả lời, sửa, xóa tin nhắn, ghim tin nhắn (`📌`), thả reaction (`👍`, `🦀`) đồng bộ realtime qua WebSocket.
+## Cấu hình Database Supabase (Lưu dữ liệu vĩnh viễn)
+1. Tạo project miễn phí trên [supabase.com](https://supabase.com).
+2. Vào **Connect** (trên thanh top) → chọn tab **Connection String** → mục **Method** chọn **Session pooler** (hoặc **Transaction pooler**, hỗ trợ IPv4 cho Render Free).
+3. Copy chuỗi kết nối dạng:
+   `postgresql://postgres.<PROJECT_REF>:<PASSWORD>@aws-0-<REGION>.pooler.supabase.com:5432/postgres`
+4. Trên **Render Dashboard** → chọn service `rustcord-fullstack` → **Environment** → **Add Environment Variable**:
+   - **Key**: `DATABASE_URL`
+   - **Value**: dán chuỗi kết nối Supabase ở bước 3 (nhớ thay `[YOUR-PASSWORD]` bằng mật khẩu database của bạn).
+5. Bấm **Save, rebuild, and deploy**. Backend sẽ tự động tạo toàn bộ bảng trong Supabase khi khởi động!

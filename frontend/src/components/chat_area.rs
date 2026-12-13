@@ -564,7 +564,7 @@ pub fn ChatArea(
 
                                             <div class="msg-hover-actions">
                                                 <button title="Thả 👍" on:click=move |_| react_msg(mid, "👍")>"👍"</button>
-                                                <button title="Thả 🔥" on:click=move |_| react_msg(mid, "🔥")>"🔥</button>
+                                                <button title="Thả 🔥" on:click=move |_| react_msg(mid, "🔥")>"🔥"</button>
                                                 <button title="Thả 🦀" on:click=move |_| react_msg(mid, "🦀")>"🦀"</button>
                                                 <button title="Trả lời" on:click=move |_| set_reply_to.set(Some(m_for_reply.clone()))>"↩"</button>
                                                 <button title="Ghim / Bỏ ghim" on:click=move |_| toggle_pin(mid)>"📌"</button>
