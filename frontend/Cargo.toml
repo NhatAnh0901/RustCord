@@ -2,6 +2,7 @@
 name = "rustcord-frontend"
 version = "0.1.0"
 edition = "2021"
+resolver = "1"
 
 [dependencies]
 leptos = { version = "0.6.15", features = ["csr"] }
